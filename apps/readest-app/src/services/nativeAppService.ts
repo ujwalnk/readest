@@ -56,7 +56,9 @@ import { useLibraryStore } from '@/store/libraryStore';
 import { BaseAppService } from './appService';
 import {
   buildCoverThumbnailRequests,
+  COVER_THUMBNAIL_CACHE_DIR,
   COVER_THUMBNAIL_READY_EVENT,
+  getCoverThumbnailFilename,
   type CoverThumbnailRequest,
   type CoverThumbnailReadyPayload,
 } from './coverThumbnailService';
@@ -615,10 +617,10 @@ export class NativeAppService extends BaseAppService {
   // CustomizeRootDir has a blocker on macOS App Store builds due to Security Scoped Resource restrictions.
   // See: https://github.com/tauri-apps/tauri/issues/3716
   override canCustomizeRootDir = DIST_CHANNEL !== 'appstore';
-  // Android builds — Play Store included — declare MANAGE_EXTERNAL_STORAGE, so
-  // absolute-path reads outside the app sandbox work once the user grants All
-  // Files Access. Apple offers no equivalent, so App Store builds stay gated.
-  override canReadExternalDir = DIST_CHANNEL !== 'appstore';
+  // iOS grants access to user-selected folders through the native document
+  // picker; the bridge persists security-scoped bookmarks across launches.
+  // Keep the macOS App Store restriction separate from that iOS path.
+  override canReadExternalDir = OS_TYPE === 'ios' || DIST_CHANNEL !== 'appstore';
   override supportsCoverThumbnailOptimization = true;
   // WKWebView ignores `CanvasRenderingContext2D.filter`, so the Apple
   // platforms stay gated; Windows, Android and Linux are all Chromium.
@@ -632,6 +634,7 @@ export class NativeAppService extends BaseAppService {
   private execDir?: string = undefined;
   private customRootDir?: string = undefined;
   private coverThumbnailListenerReady?: Promise<void>;
+  private coverThumbnailDir?: string;
   private pendingCoverThumbnailRequests = new Map<string, CoverThumbnailRequest>();
   private coverThumbnailFlushScheduled = false;
 
@@ -768,6 +771,23 @@ export class NativeAppService extends BaseAppService {
     });
   }
 
+  override async loadLibraryBooks(): Promise<Book[]> {
+    const [books, cacheDir] = await Promise.all([
+      super.loadLibraryBooks(),
+      this.fs.getPrefix('Cache'),
+    ]);
+    this.coverThumbnailDir = `${cacheDir}/${COVER_THUMBNAIL_CACHE_DIR}`;
+    return books;
+  }
+
+  // Where the worker writes this cover's thumbnail. Covers try it first, so a
+  // thumbnail from an earlier session shows from the first render without
+  // listing the cache (#8223); a missing one fails to load and is requested.
+  override getCoverThumbnailUrl(book: Book): string | null {
+    if (!this.coverThumbnailDir || !book.coverImageUrl) return null;
+    return convertFileSrc(`${this.coverThumbnailDir}/${getCoverThumbnailFilename(book)}`);
+  }
+
   private async submitCoverThumbnailRequests(covers: CoverThumbnailRequest[]) {
     if (covers.length === 0) return;
 
@@ -876,7 +896,11 @@ export class NativeAppService extends BaseAppService {
       // See the note in selectDirectory above.
       await this.allowPathsInScopes(decoded, false);
     }
-    return decoded;
+    // The iOS native copy decodes security-scoped file URLs itself. Returning
+    // the scoped path here would decode literal percent escapes twice.
+    return OS_TYPE === 'ios'
+      ? files.map((file, i) => (isFileURI(file) ? file : decoded[i]!))
+      : files;
   }
 
   /**

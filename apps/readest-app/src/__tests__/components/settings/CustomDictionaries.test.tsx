@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 /**
  * CustomDictionaries — system-dictionary exclusivity lock.
  *
@@ -490,12 +491,14 @@ describe('CustomDictionaries — context dictionary (#5544)', () => {
     expect(screen.queryByRole('combobox', { name: 'AI Translator' })).toBeNull();
   });
 
-  it('cannot be enabled without premium', () => {
+  it('cannot be enabled without premium, and says so with a Premium badge', () => {
     platform.premium = false;
     useCustomTranslatorStore.setState({ translators: [llm('a')], loaded: true });
     seedSettings(contextSettings);
     const { container } = render(<CustomDictionaries onBack={() => {}} />);
     expect(getToggles(container)[0]!.disabled).toBe(true);
+    expect(screen.getByText('Premium', { exact: true })).toBeTruthy();
+    expect(screen.queryByText('Requires Readest Premium.')).toBeNull();
   });
 
   it('saves custom dictionary instructions and an output limit independently of translation', async () => {
@@ -524,6 +527,40 @@ describe('CustomDictionaries — context dictionary (#5544)', () => {
       contextMaxOutputTokens: 4096,
     });
     expect(useCustomTranslatorStore.getState().translators[0]).toEqual(llm('a'));
+  });
+
+  it('saves an X-Ray output limit of its own', async () => {
+    useCustomTranslatorStore.setState({ translators: [llm('a')], prompts: [], loaded: true });
+    seedSettings({ ...contextSettings, contextMaxOutputTokens: 512 });
+    const saveCustomDictionaries = vi.fn().mockResolvedValue(undefined);
+    useCustomDictionaryStore.setState({ saveCustomDictionaries });
+    render(<CustomDictionaries onBack={() => {}} />);
+
+    const tokens = screen.getByRole('spinbutton', { name: 'X-Ray: Maximum Output Tokens' });
+    expect((tokens as HTMLInputElement).value).toBe('');
+    fireEvent.change(tokens, { target: { value: '8192' } });
+
+    await waitFor(() => expect(saveCustomDictionaries).toHaveBeenCalled());
+    expect(useCustomDictionaryStore.getState().settings).toMatchObject({
+      contextMaxOutputTokens: 512,
+      xrayMaxOutputTokens: 8192,
+    });
+  });
+
+  // #8015: a tap on one opens what the X-Ray knows.
+  it('underlines X-Ray names in the text once switched on', async () => {
+    useCustomTranslatorStore.setState({ translators: [llm('a')], prompts: [], loaded: true });
+    seedSettings(contextSettings);
+    const saveCustomDictionaries = vi.fn().mockResolvedValue(undefined);
+    useCustomDictionaryStore.setState({ saveCustomDictionaries });
+    render(<CustomDictionaries onBack={() => {}} />);
+
+    const toggle = screen.getByRole('checkbox', { name: /^Underline Names in the Text/ });
+    expect((toggle as HTMLInputElement).checked).toBe(false);
+    fireEvent.click(toggle);
+
+    await waitFor(() => expect(saveCustomDictionaries).toHaveBeenCalled());
+    expect(useCustomDictionaryStore.getState().settings.xrayInline).toBe(true);
   });
 
   it.each(['instructions', 'tokens'])('persists %s when dismissed without blurring', (field) => {

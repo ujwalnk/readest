@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, test } from 'vitest';
 import {
   mergeNotes,
@@ -231,6 +232,61 @@ describe('mergeBookConfig reference page count (issue #5716)', () => {
     const local: BookConfig = { updatedAt: 50, booknotes: [] };
     const { config } = mergeBookConfig(local, envelope({ config: { updatedAt: 100 } }));
     expect(config.viewSettings).toBeUndefined();
+  });
+});
+
+// Issue #8245: a book's own custom CSS crosses devices on its own clock,
+// stamped when the user applies it. The config's updatedAt moves with every
+// page turn, so it can't say which device changed the CSS last.
+describe('mergeBookConfig book stylesheets (issue #8245)', () => {
+  const stylesheets = {
+    userStylesheet: 'img { display: none; }',
+    userUIStylesheet: '.footer { opacity: 0; }',
+    userStylesheetsUpdatedAt: 200,
+  };
+
+  test('adopts a peer’s later CSS even when the local config is newer', () => {
+    const local = {
+      updatedAt: 500,
+      booknotes: [],
+      viewSettings: {
+        defaultFontSize: 14,
+        userStylesheet: '',
+        userUIStylesheet: '',
+        userStylesheetsUpdatedAt: 100,
+      },
+    } as unknown as BookConfig;
+    const r = envelope({ config: { updatedAt: 100 }, userStylesheets: stylesheets });
+    const { config } = mergeBookConfig(local, r);
+    expect(config.viewSettings).toMatchObject(stylesheets);
+    expect(config.viewSettings!.defaultFontSize).toBe(14);
+  });
+
+  test('keeps the local CSS when the peer’s is older or equal', () => {
+    for (const localAt of [300, 200]) {
+      const local = {
+        updatedAt: 50,
+        booknotes: [],
+        viewSettings: {
+          userStylesheet: 'p {}',
+          userUIStylesheet: '',
+          userStylesheetsUpdatedAt: localAt,
+        },
+      } as unknown as BookConfig;
+      const r = envelope({ config: { updatedAt: 100 }, userStylesheets: stylesheets });
+      expect(mergeBookConfig(local, r).config.viewSettings!.userStylesheet).toBe('p {}');
+    }
+  });
+
+  test('a peer that never stamped its CSS leaves the local CSS alone', () => {
+    const local = {
+      updatedAt: 50,
+      booknotes: [],
+      viewSettings: { userStylesheet: 'p {}', userUIStylesheet: '' },
+    } as unknown as BookConfig;
+    const { config } = mergeBookConfig(local, envelope({ config: { updatedAt: 100 } }));
+    expect(config.viewSettings!.userStylesheet).toBe('p {}');
+    expect(config.viewSettings).not.toHaveProperty('userStylesheetsUpdatedAt');
   });
 });
 
